@@ -20,6 +20,7 @@ import { ensureHiggsfieldAuth, keepAlive } from "./modules/higgsfield-auth.js";
 import { runDoctor } from "./modules/wick-doctor.js";
 import { publishDueReels } from "./modules/spare-earth-queue.js";
 import { sendPendingReviews } from "./modules/spare-earth-review.js";
+import { countVotes } from "./modules/spare-earth-votes.js";
 import supabase from "./supabase/client.js";
 
 export function startScheduler() {
@@ -100,6 +101,14 @@ export function startScheduler() {
   cron.schedule("*/2 * * * *", async () => {
     try { await sendPendingReviews(); }
     catch (err) { console.error(`[Scheduler] Spare Earth review send failed: ${err.message}`); }
+  }, { timezone: "America/New_York" });
+
+  // ── SPARE EARTH VOTES — count A / B comments on posted series episodes ────
+  // Read-only on Instagram. Saves the count on the reel's row, where the build
+  // that writes the next episode reads it.
+  cron.schedule("7,37 * * * *", async () => {
+    try { await countVotes(); }
+    catch (err) { console.error(`[Scheduler] Spare Earth vote count failed: ${err.message}`); }
   }, { timezone: "America/New_York" });
 
   // ── WICK'S WISDOM (retired) — 2 posts/day at 9am and 12pm ET ─────────────
