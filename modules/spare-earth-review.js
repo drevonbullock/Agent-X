@@ -14,6 +14,10 @@ import supabase from "../supabase/client.js";
 //
 // Nothing here publishes. The only thing that publishes is spare-earth-queue.js.
 //
+// The row can also carry `thumb_url` (the thumbnail) and `claims` (the fact list).
+// Both are sent with the cut. This is what lets a build that has no Telegram key
+// (a cloud run) deliver a full review: it only has to insert the row.
+//
 // Self-contained on purpose (its own small Telegram helper, no Wick imports), so
 // it can be lifted into a Spare Earth repo later without untangling anything.
 
@@ -24,6 +28,8 @@ const LEAD_MS = 30 * 60 * 1000;              // a slot under 30 min away is skip
 const NOTE_WINDOW_MS = 30 * 60 * 1000;       // how long a Pull waits for its note
 const FOLLOW_MIN = 30;                       // other platforms post this long after Instagram
 const KNOWN_PLATFORMS = ["instagram", "youtube", "tiktok"];
+const TG_UPLOAD_MAX = 49 * 1024 * 1024;      // Telegram takes an uploaded file up to 50 MB
+const TG_TEXT_MAX = 4000;                    // one Telegram message holds 4096 characters
 
 // ─── PURE HELPERS (tested in test/spare-earth-review.test.js) ────────────────
 
@@ -82,6 +88,25 @@ export function reviewText(row) {
   return `FINAL CUT · #${row.n}\n${row.title}\n\n${row.caption ?? ""}`.slice(0, 4000);
 }
 
+// Long text cut into Telegram-sized messages, on line breaks where it can.
+export function chunkText(text, max = TG_TEXT_MAX) {
+  const out = [];
+  let rest = String(text ?? "").trim();
+  while (rest.length > max) {
+    let cut = rest.lastIndexOf("\n", max);
+    if (cut < max / 2) cut = max;
+    out.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) out.push(rest);
+  return out;
+}
+
+// Can this file go to Telegram as an upload? Unknown size counts as no.
+export function fitsTelegramUpload(bytes) {
+  return Number.isFinite(bytes) && bytes > 0 && bytes <= TG_UPLOAD_MAX;
+}
+
 export function fmtEt(date) {
   return new Intl.DateTimeFormat("en-US", {
     timeZone: TZ, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
@@ -107,10 +132,51 @@ async function tg(method, body) {
   return json.result;
 }
 
-// Telegram only fetches a video by URL up to 20 MB. A bigger final cut falls
-// back to the cover image plus a link, so the review always arrives.
-async function sendCut(chatId, row) {
+// The same call with a file attached (multipart), for uploads.
+async function tgForm(method, form) {
+  const res = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
+    method: "POST", body: form, signal: AbortSignal.timeout(180000),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!json.ok) throw new Error(`Telegram ${method} failed: ${json.description ?? res.status}`);
+  return json.result;
+}
+
+// Download a finished cut so it can be uploaded as a real file. Returns null when
+// it is too big for Telegram or cannot be fetched; the caller then falls back.
+async function fetchCut(url) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(120000) });
+  if (!res.ok) throw new Error(`download failed: ${res.status}`);
+  const declared = Number(res.headers.get("content-length"));
+  if (declared && !fitsTelegramUpload(declared)) return null;
+  const buf = await res.arrayBuffer();
+  return fitsTelegramUpload(buf.byteLength) ? buf : null;
+}
+
+// Dre's rule: the final cut arrives as the real file, never a link. Telegram only
+// fetches a video by URL up to 20 MB, so the file is downloaded here and uploaded
+// (up to 50 MB). If that fails: try by URL, then the cover image plus a link, so
+// the review always arrives.
+export async function sendCut(chatId, row, { quiet = false } = {}) {
   const head = `#${row.n} · ${row.title}`.slice(0, 1000);
+  try {
+    const buf = await fetchCut(row.video_url);
+    if (buf) {
+      const form = new FormData();
+      form.append("chat_id", String(chatId));
+      form.append("caption", head);
+      form.append("supports_streaming", "true");
+      if (quiet) form.append("disable_notification", "true");
+      form.append("width", "1080");
+      form.append("height", "1920");
+      form.append("video", new Blob([buf], { type: "video/mp4" }), `spare-earth-${row.n}.mp4`);
+      await tgForm("sendVideo", form);
+      return "file";
+    }
+    console.warn(`[SpareEarthReview] #${row.n} is over 50 MB, cannot upload it`);
+  } catch (err) {
+    console.warn(`[SpareEarthReview] #${row.n} file upload failed (${err.message}), trying by URL`);
+  }
   try {
     await tg("sendVideo", { chat_id: chatId, video: row.video_url, caption: head, supports_streaming: true });
     return "video";
@@ -128,6 +194,23 @@ async function sendCut(chatId, row) {
   }
   await tg("sendMessage", { chat_id: chatId, text: withLink });
   return "link";
+}
+
+// The thumbnail and the fact list, when the row has them. Never fatal: a missing
+// extra must not stop the Approve / Pull message from arriving.
+async function sendExtras(chatId, row) {
+  if (row.thumb_url) {
+    try {
+      await tg("sendPhoto", { chat_id: chatId, photo: row.thumb_url, caption: `#${row.n} · thumbnail` });
+    } catch (err) {
+      console.warn(`[SpareEarthReview] #${row.n} thumbnail send failed (${err.message})`);
+      await tg("sendMessage", { chat_id: chatId, text: `#${row.n} · thumbnail: ${row.thumb_url}` }).catch(() => {});
+    }
+  }
+  for (const part of chunkText(row.claims)) {
+    try { await tg("sendMessage", { chat_id: chatId, text: part, disable_web_page_preview: true }); }
+    catch (err) { console.warn(`[SpareEarthReview] #${row.n} fact list send failed (${err.message})`); }
+  }
 }
 
 // ─── 1. DELIVER PENDING REVIEWS ──────────────────────────────────────────────
@@ -153,6 +236,7 @@ export async function sendPendingReviews({ now = new Date() } = {}) {
 
     try {
       const how = await sendCut(chatId, row);
+      await sendExtras(chatId, row);
       await tg("sendMessage", {
         chat_id: chatId,
         text: reviewText(row),

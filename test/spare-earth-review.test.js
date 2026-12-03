@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 
 process.env.SUPABASE_URL ??= "http://localhost";
 process.env.SUPABASE_SECRET_KEY ??= "test";
-const { slotToUtc, nextOpenSlot, enabledPlatforms, parseCallback, reviewText, fmtEt } =
+const { slotToUtc, nextOpenSlot, enabledPlatforms, parseCallback, reviewText, fmtEt, chunkText, fitsTelegramUpload } =
   await import("../modules/spare-earth-review.js");
 
 const iso = (d) => d.toISOString();
@@ -83,4 +83,24 @@ test("review text carries the number, title and caption, and fits one Telegram m
 
 test("times are shown to Dre in New York time", () => {
   assert.equal(fmtEt(new Date("2026-11-18T22:00:00Z")), "Wed, Nov 18, 5:00 PM ET");
+});
+
+test("a long fact list is cut into Telegram-sized messages on line breaks", () => {
+  assert.deepEqual(chunkText(""), []);
+  assert.deepEqual(chunkText(null), []);
+  assert.deepEqual(chunkText("one\ntwo"), ["one\ntwo"]);
+  const lines = Array.from({ length: 300 }, (_, i) => `fact ${i} with a source link that is fairly long`).join("\n");
+  const parts = chunkText(lines);
+  assert.ok(parts.length > 1);
+  assert.ok(parts.every((p) => p.length <= 4000));
+  assert.equal(parts.join("\n"), lines);                       // nothing lost, cut only on line breaks
+  assert.deepEqual(chunkText("x".repeat(9000)).map((p) => p.length), [4000, 4000, 1000]);
+});
+
+test("only a file Telegram will accept is uploaded", () => {
+  assert.equal(fitsTelegramUpload(35 * 1024 * 1024), true);     // HIGH GROUND Ep 1 was 35 MB
+  assert.equal(fitsTelegramUpload(49 * 1024 * 1024), true);
+  assert.equal(fitsTelegramUpload(49 * 1024 * 1024 + 1), false);
+  assert.equal(fitsTelegramUpload(0), false);
+  assert.equal(fitsTelegramUpload(NaN), false);
 });
