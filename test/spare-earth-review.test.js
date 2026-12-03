@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 
 process.env.SUPABASE_URL ??= "http://localhost";
 process.env.SUPABASE_SECRET_KEY ??= "test";
-const { slotToUtc, nextOpenSlot, enabledPlatforms, parseCallback, reviewText, fmtEt, chunkText, fitsTelegramUpload } =
+const { slotToUtc, nextOpenSlot, enabledPlatforms, parseCallback, reviewText, fmtEt, chunkText, fitsTelegramUpload, noticeText } =
   await import("../modules/spare-earth-review.js");
 
 const iso = (d) => d.toISOString();
@@ -103,4 +103,10 @@ test("only a file Telegram will accept is uploaded", () => {
   assert.equal(fitsTelegramUpload(49 * 1024 * 1024 + 1), false);
   assert.equal(fitsTelegramUpload(0), false);
   assert.equal(fitsTelegramUpload(NaN), false);
+});
+
+test("a build note is labelled and never longer than one Telegram message", () => {
+  assert.equal(noticeText({ text: "  Skipped: 0.2 credits, need 0.8.  " }), "SPARE EARTH BUILD\nSkipped: 0.2 credits, need 0.8.");
+  assert.equal(noticeText({ text: "x".repeat(9000) }).length, 4000);
+  assert.equal(noticeText(null), "SPARE EARTH BUILD\n");
 });

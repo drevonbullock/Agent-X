@@ -255,6 +255,39 @@ export async function sendPendingReviews({ now = new Date() } = {}) {
   return sent;
 }
 
+// ─── 1b. BUILD NOTES ─────────────────────────────────────────────────────────
+// A build with no Telegram key (a cloud run) leaves a short note in
+// `spare_earth_notices`: "built", or "skipped, and why". Each is sent once.
+// Claimed first, like a review, so two ticks never send the same note twice.
+const NOTICES = "spare_earth_notices";
+
+export function noticeText(row) {
+  return `SPARE EARTH BUILD\n${String(row?.text ?? "").trim()}`.slice(0, TG_TEXT_MAX);
+}
+
+export async function sendPendingNotices({ now = new Date() } = {}) {
+  const { chatId, ok } = creds();
+  if (!ok) return 0;
+  const { data: rows, error } = await supabase.from(NOTICES).select("*")
+    .is("sent_at", null).order("created_at").limit(5);
+  if (error) throw new Error(`notice read failed: ${error.message}`);
+
+  let sent = 0;
+  for (const row of rows ?? []) {
+    const { data: claimed, error: cErr } = await supabase.from(NOTICES)
+      .update({ sent_at: now.toISOString() }).eq("id", row.id).is("sent_at", null).select("id");
+    if (cErr || !claimed?.length) continue;
+    try {
+      await tg("sendMessage", { chat_id: chatId, text: noticeText(row), disable_web_page_preview: true });
+      sent++;
+    } catch (err) {
+      console.error(`[SpareEarthReview] notice ${row.id} could not be sent: ${err.message}`);
+      await supabase.from(NOTICES).update({ sent_at: null }).eq("id", row.id);
+    }
+  }
+  return sent;
+}
+
 // ─── 2 + 3. APPROVE / PULL ───────────────────────────────────────────────────
 // Returns { status, text }. status is "approved", "rejected" or "stale".
 export async function decideReview(action, id, { now = new Date() } = {}) {

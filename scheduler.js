@@ -19,7 +19,7 @@ import { checkRls } from "./modules/rls-guard.js";
 import { ensureHiggsfieldAuth, keepAlive } from "./modules/higgsfield-auth.js";
 import { runDoctor } from "./modules/wick-doctor.js";
 import { publishDueReels } from "./modules/spare-earth-queue.js";
-import { sendPendingReviews } from "./modules/spare-earth-review.js";
+import { sendPendingReviews, sendPendingNotices } from "./modules/spare-earth-review.js";
 import { countVotes } from "./modules/spare-earth-votes.js";
 import supabase from "./supabase/client.js";
 
@@ -101,6 +101,8 @@ export function startScheduler() {
   cron.schedule("*/2 * * * *", async () => {
     try { await sendPendingReviews(); }
     catch (err) { console.error(`[Scheduler] Spare Earth review send failed: ${err.message}`); }
+    try { await sendPendingNotices(); }
+    catch (err) { console.error(`[Scheduler] Spare Earth notice send failed: ${err.message}`); }
   }, { timezone: "America/New_York" });
 
   // ── SPARE EARTH VOTES — count A / B comments on posted series episodes ────
